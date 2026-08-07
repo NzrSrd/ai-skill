@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Reading a ReAct Trace</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<div class="meta">
+  <span>Reference</span>
+  <span>ReAct traces &amp; LangSmith</span>
+  <span>Verified 2026-08-06</span>
+</div>
+
+<h1>Reading a ReAct Trace</h1>
+<p class="subtitle">Quick reference. Keep open beside LangSmith.</p>
+
+<h2>The cycle, three ways</h2>
+
+<table>
+  <tr>
+    <th>Concept</th>
+    <th>2022 paper</th>
+    <th>Modern tool-calling</th>
+    <th>In the trace</th>
+  </tr>
+  <tr>
+    <td><strong>Thought</strong></td>
+    <td><code>Thought:</code> text</td>
+    <td><code>AIMessage.content</code> (often empty)</td>
+    <td>model span output</td>
+  </tr>
+  <tr>
+    <td><strong>Action</strong></td>
+    <td><code>Action:</code> text, parsed</td>
+    <td><code>AIMessage.tool_calls</code></td>
+    <td>model span output</td>
+  </tr>
+  <tr>
+    <td><strong>Observation</strong></td>
+    <td><code>Observation:</code> text</td>
+    <td><code>ToolMessage</code></td>
+    <td>tool span output</td>
+  </tr>
+</table>
+
+<div class="callout">
+  <span class="label">The gap that confuses people</span>
+  Thought and Action are <strong>the same span</strong>. The model emits its reasoning and
+  its tool call in one message. Only Observation is a separate span. A diagram showing
+  three boxes implies three spans; the trace has two.
+</div>
+
+<h2>Counting rules</h2>
+
+<ul>
+  <li><strong>Sequential loop (one tool per cycle):</strong> model spans = tool spans + 1.</li>
+  <li><strong>The <em>+1</em> is the termination span</strong> — the final model call that
+      returns no <code>tool_calls</code>.</li>
+  <li><strong>Parallel tool calls break the 1:1 pairing.</strong> One model span can emit
+      <em>N</em> <code>tool_calls</code>, followed by <em>N</em> tool spans. Then
+      model spans = cycles + 1, and tool spans ≥ cycles.</li>
+  <li><strong>Every trace ends on a model span.</strong> If yours ends on a tool span, the
+      loop was cut short — recursion limit, error, or interrupt.</li>
+</ul>
+
+<h2>Diagnosing a trace at a glance</h2>
+
+<table>
+  <tr><th>What you see</th><th>What it means</th></tr>
+  <tr>
+    <td>Same tool, same args, repeatedly</td>
+    <td>Runaway loop. The observation isn't changing the reasoning — usually a tool
+        returning something unusable, or a state that isn't being appended.</td>
+  </tr>
+  <tr>
+    <td>Ends on a tool span</td>
+    <td>Hit the recursion/iteration limit, or errored. Not a natural stop.</td>
+  </tr>
+  <tr>
+    <td>Exactly one model → one tool → one model</td>
+    <td>Not agentic behaviour in evidence. Single tool call. Either the task was
+        one-step, or the model isn't choosing to iterate.</td>
+  </tr>
+  <tr>
+    <td>Empty <code>content</code> on model spans</td>
+    <td>Normal. The model went straight to the tool call. Absence of a visible
+        "Thought" is not absence of ReAct.</td>
+  </tr>
+  <tr>
+    <td>Tool span with an error payload, then a different tool</td>
+    <td>Adaptation — the loop invariant working. This is the most convincing
+        single piece of evidence that a system is an agent.</td>
+  </tr>
+</table>
+
+<h2>LangSmith setup</h2>
+
+<p>No code change is needed when using LangChain or LangGraph — tracing is
+environment variables only.<sup class="mono">[1]</sup></p>
+
+<pre><code>export LANGSMITH_TRACING=true
+export LANGSMITH_API_KEY="lsv2_..."
+export LANGSMITH_PROJECT="sprint-3-part-1"   # optional, groups the runs
+
+# EU accounts only — without this, traces go to the US endpoint:
+export LANGSMITH_ENDPOINT="https://eu.api.smith.langchain.com"</code></pre>
+
+<p>In a notebook, set them before importing LangChain:</p>
+
+<pre><code>import os
+os.environ["LANGSMITH_TRACING"] = "true"
+os.environ["LANGSMITH_API_KEY"] = "lsv2_..."</code></pre>
+
+<h2>Minimal traced agent</h2>
+
+<pre><code>from langchain.agents import create_agent
+from langchain.tools import tool
+
+@tool
+def get_error_rate(region: str) -> str:
+    """Return last week's error rate for a region."""
+    return {"eu": "2.1%", "us": "0.4%", "apac": "5.8%"}[region.lower()]
+
+agent = create_agent(
+    model="anthropic:claude-sonnet-4-6",
+    tools=[get_error_rate],
+)
+
+agent.invoke({"messages": [
+    {"role": "user", "content": "Which region had the highest error rate?"}
+]})</code></pre>
+
+<p class="mono" style="font-size:.8rem;color:var(--ink-soft)">
+[1] <a href="https://docs.langchain.com/langsmith/observability-quickstart">LangSmith
+Observability Quickstart</a> ·
+<a href="https://docs.langchain.com/oss/python/langchain/agents">LangChain Agents docs</a>
+— both verified 2026-08-06. <code>create_agent</code> has moved packages before; re-check
+the import if it fails.
+</p>
+
+<div class="footer">
+  <p><a href="../lessons/0001-reading-a-react-trace.html">← Lesson 0001: Reading a ReAct Trace</a>
+     · <a href="../GLOSSARY.md">Glossary</a>
+     · <a href="../RESOURCES.md">Resources</a></p>
+</div>
+
+</body>
+</html>

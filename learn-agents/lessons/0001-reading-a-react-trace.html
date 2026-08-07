@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 0001 · Reading a ReAct Trace</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<div class="meta">
+  <span>Lesson 0001</span>
+  <span>Sprint 3 · Part 1</span>
+  <span>~12 minutes</span>
+</div>
+
+<h1>Reading a ReAct Trace</h1>
+<p class="subtitle">Predict the shape of a trace before you open it — then the exercise
+becomes a confirmation instead of a puzzle.</p>
+
+<p>You already know what an agent is: an LLM in a loop, where each decision sees the
+accumulated state and the model owns the stopping rule.<label class="sidenote">
+You established the second half of that yourself, from the <code>for i in range(5)</code>
+counterexample — see <a href="../learning-records/0002-what-disqualifies-a-loop-from-being-an-agent.md">LR-0002</a>.
+</label> The Part 1 exercise asks you to <em>see</em> that loop as "a concrete, inspectable
+artefact rather than an abstract diagram." This lesson gives you the one skill that makes
+a trace readable: <strong>counting spans</strong>.</p>
+
+<h2>A cycle is two spans, not three</h2>
+
+<p>The canonical diagram shows three steps — Thought, Action, Observation. Traces show
+<strong>two</strong> spans per cycle. That mismatch is the single most common source of
+"my trace doesn't look like the diagram."</p>
+
+<p>The reason: the model emits its reasoning <em>and</em> its tool call in one message.</p>
+
+<table>
+  <tr><th>Cycle step</th><th>Where it lives</th></tr>
+  <tr><td>Thought</td><td rowspan="2"><strong>model span</strong> — an <code>AIMessage</code>
+      whose <code>content</code> is the thought (often empty) and whose
+      <code>tool_calls</code> is the action</td></tr>
+  <tr><td>Action</td></tr>
+  <tr><td>Observation</td><td><strong>tool span</strong> — output becomes a
+      <code>ToolMessage</code>, appended to state</td></tr>
+</table>
+
+<div class="callout">
+  <span class="label">Historical note, worth knowing</span>
+  The <a href="https://arxiv.org/abs/2210.03629">2022 ReAct paper</a> really did parse
+  the literal strings <code>Thought:</code> / <code>Action:</code> /
+  <code>Observation:</code> out of generated text. Modern agents use structured
+  <code>tool_calls</code> instead. Same pattern, different mechanism — and an empty
+  <code>content</code> field does <em>not</em> mean the model skipped reasoning.
+</div>
+
+<h2>What a two-cycle trace looks like</h2>
+
+<div class="trace">
+  <div><span class="span model">model</span> <span class="note">— thought + tool_calls: [get_error_rate("eu")]</span></div>
+  <div class="indent"><span class="span tool">tools</span> <span class="note">— "2.1%"</span></div>
+  <div><span class="span model">model</span> <span class="note">— thought + tool_calls: [get_error_rate("apac")]</span></div>
+  <div class="indent"><span class="span tool">tools</span> <span class="note">— "5.8%"</span></div>
+  <div><span class="span final">model</span> <span class="note">— no tool_calls → <strong>loop ends</strong></span></div>
+</div>
+
+<p>Two cycles. Two tool spans. <strong>Three</strong> model spans. The extra one is the
+termination span — the model saying "I have enough, I'm answering now." That span
+<em>is</em> the stopping rule, made visible.</p>
+
+<p>Which gives the counting rule for a sequential loop:</p>
+
+<blockquote style="font-size:1.1rem;border-left:3px solid var(--rule);padding-left:1.2rem;margin:1.5rem 0;">
+  model spans = tool spans + 1
+</blockquote>
+
+<h2>Test it</h2>
+
+<div class="quiz">
+  <p class="q">Your agent has two tools, <code>get_error_rate(region)</code> and
+  <code>create_ticket(region, summary)</code>. A user asks: <em>"Which of our three
+  regions had the highest error rate last week, and open a ticket for it?"</em> The agent
+  queries each region separately, then files one ticket. How many spans?</p>
+  <ol class="options">
+    <li data-correct><span class="opt">5 model spans, 4 tool spans</span>
+      <span class="why">Four tool calls — three lookups plus the ticket — and five model
+      spans, because the fifth emits no tool_calls and ends the loop.</span></li>
+    <li><span class="opt">4 model spans, 4 tool spans</span>
+      <span class="why">This forgets the termination span. Something has to decide the
+      work is done; that decision is its own model call.</span></li>
+    <li><span class="opt">4 model spans, 5 tool spans</span>
+      <span class="why">Reversed. There are only four tool calls, and tool spans can
+      never exceed model spans in a sequential loop.</span></li>
+    <li><span class="opt">3 model spans, 4 tool spans</span>
+      <span class="why">Undercounts the model. Each tool call must be emitted by its own
+      model span before the tool can run.</span></li>
+  </ol>
+  <div class="explain">
+    <p><strong>Caveat that will bite you in a real trace:</strong> many models can emit
+    <em>parallel</em> tool calls — all three <code>get_error_rate</code> lookups in a
+    single message, since none depends on the others. Then you'd see
+    <strong>3 model spans and 4 tool spans</strong>: one model span fanning out to three
+    tool spans, one deciding on the ticket, one terminating.</p>
+    <p>So the durable rule isn't about tools at all — it's
+    <strong>model spans = cycles + 1</strong>. Counting cycles, not tool calls, is what
+    survives contact with real traces.</p>
+  </div>
+</div>
+
+<div class="quiz">
+  <p class="q">Looking at a trace, how do you know the agent stopped <em>because it
+  decided to</em>, rather than because it hit a limit?</p>
+  <ol class="options">
+    <li data-correct><span class="opt">A model span emits no tool_calls</span>
+      <span class="why">Exactly. A natural stop always ends on a model span whose message
+      carries content but no tool calls.</span></li>
+    <li><span class="opt">The tools node returns empty output</span>
+      <span class="why">An empty tool result is just a poor observation — the loop
+      continues, and often should.</span></li>
+    <li><span class="opt">The final span is a tool</span>
+      <span class="why">This is the signature of the opposite: a loop cut short by a
+      recursion limit, error, or interrupt.</span></li>
+    <li><span class="opt">The state object stops growing</span>
+      <span class="why">State stops growing because the loop ended; it isn't the signal
+      that the model chose to end it.</span></li>
+  </ol>
+  <div class="explain">
+    <p>This is why "always set a maximum iteration limit" appears in the course's list of
+    cons. The limit is a <em>guardrail</em>, not the stopping rule — and a trace tells you
+    instantly which one actually fired.</p>
+  </div>
+</div>
+
+<div class="quiz">
+  <p class="q">A developer writes: retrieve top-<em>k</em> documents; ask the LLM whether
+  they suffice; if not, rephrase the query and retrieve <strong>once</strong> more; then
+  answer. Agent, or pipeline?</p>
+  <ol class="options">
+    <li data-correct><span class="opt">Pipeline — the developer owns the stopping rule</span>
+      <span class="why">Right. The model fills in a boolean, but the developer fixed the
+      branch structure and capped retrieval at two. The model cannot choose a third
+      retrieval or a different tool.</span></li>
+    <li><span class="opt">Agent — the model decides to retrieve again</span>
+      <span class="why">Tempting, and it is genuinely a step toward agency. But choosing
+      between two developer-authored branches isn't selecting the next step.</span></li>
+    <li><span class="opt">Agent — retrieval happens more than once</span>
+      <span class="why">Iteration count was never the test. A fixed loop of fifty
+      retrievals is still a pipeline.</span></li>
+    <li><span class="opt">Pipeline — only one tool is ever used</span>
+      <span class="why">Right verdict, wrong reason. A single-tool agent is perfectly
+      possible; toolbox size is not the criterion.</span></li>
+  </ol>
+  <div class="explain">
+    <p>This is the sharp edge of the distinction, and it's exactly what "agentic RAG"
+    means in the course material: not <em>retrieval happens repeatedly</em>, but
+    <em>the agent, not the developer, controls the retrieval strategy</em> — whether to
+    retrieve at all, how to reformulate, when to stop.</p>
+  </div>
+</div>
+
+<h2>Do this next</h2>
+
+<p>Get a real trace in front of you. Tracing needs no code change — only environment
+variables.<sup class="mono">[1]</sup></p>
+
+<pre><code>export LANGSMITH_TRACING=true
+export LANGSMITH_API_KEY="lsv2_..."
+export LANGSMITH_PROJECT="sprint-3-part-1"
+# EU account? Without this line your traces land on the US endpoint:
+export LANGSMITH_ENDPOINT="https://eu.api.smith.langchain.com"</code></pre>
+
+<pre><code>from langchain.agents import create_agent
+from langchain.tools import tool
+
+@tool
+def get_error_rate(region: str) -> str:
+    """Return last week's error rate for a region."""
+    return {"eu": "2.1%", "us": "0.4%", "apac": "5.8%"}[region.lower()]
+
+agent = create_agent(model="anthropic:claude-sonnet-4-6", tools=[get_error_rate])
+
+agent.invoke({"messages": [{"role": "user",
+    "content": "Compare error rates across eu, us and apac. Which is worst?"}]})</code></pre>
+
+<p><strong>Before you open the trace, write down your prediction:</strong> how many model
+spans, how many tool spans? Then open it and check. Getting this <em>wrong</em> is the
+valuable outcome — it means the model batched or split calls in a way you didn't expect,
+and that's the thing worth understanding.</p>
+
+<p>Two things to note while you're in there, because the docs can't tell you: the exact
+<strong>node names</strong> your graph uses for the model and tool steps, and whether your
+model <strong>batched the three lookups</strong> into one span or spread them across three
+cycles.</p>
+
+<h2>Read this</h2>
+
+<p><a href="https://www.anthropic.com/engineering/building-effective-agents"><strong>Building
+Effective Agents</strong> — Anthropic</a>. Listed as optional reading in the course, and
+the best single source on the flip side of this lesson: when <em>not</em> to build an
+agent. Roughly 20 minutes. It will also give you the vocabulary for the
+"evaluate when an agent-based approach is appropriate" learning outcome.</p>
+
+<div class="footer">
+  <p class="mono" style="font-size:.8rem">
+  [1] <a href="https://docs.langchain.com/langsmith/observability-quickstart">LangSmith
+  Observability Quickstart</a> and
+  <a href="https://docs.langchain.com/oss/python/langchain/agents">LangChain Agents</a>,
+  both verified 2026-08-06.</p>
+
+  <p><strong>Related:</strong>
+     <a href="../reference/react-trace.html">Reference: Reading a ReAct Trace</a> —
+     counting rules, trace diagnostics, and setup, on one printable page ·
+     <a href="../GLOSSARY.md">Glossary</a> ·
+     <a href="../MISSION.md">Mission</a></p>
+
+  <div class="ask">
+    <strong>Stuck, or something here doesn't match what you're seeing?</strong>
+    Ask me. I'm your teacher for this — if your trace looks different from the diagram
+    above, that's a question worth bringing, not a mistake to hide. Paste the span names
+    you actually see and we'll work from those.
+  </div>
+</div>
+
+<script src="../assets/quiz.js"></script>
+</body>
+</html>
